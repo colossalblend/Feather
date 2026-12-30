@@ -6,6 +6,13 @@ final class PayloadCoverage: @unchecked Sendable {
 	private var ranges: [ClosedRange<Int64>] = []
 	private var complete = false
 	private var payloadSize: Int64?
+	var fraction: Double {
+		lock.lock(); defer { lock.unlock() }
+		guard let payloadSize else { return 0 }
+		if complete { return 1 }
+		let bytes = ranges.reduce(Int64(0)) { $0 + ($1.upperBound - $1.lowerBound + 1) }
+		return Double(bytes) / Double(payloadSize)
+	}
 	var isComplete: Bool {
 		lock.lock(); defer { lock.unlock() }
 		return complete

@@ -255,7 +255,7 @@ final class AppBankUpdateManager: ObservableObject {
   }.value
   let model = InstallerBootstrapApp(version: release.version)
   let status = InstallerStatusViewModel(isIdevice: false)
-  let server = try ServerInstaller(app: model, viewModel: status)
+  let server = ServerInstaller(app: model, viewModel: status)
   server.packageUrl = signed; bootstrap = server
   try await server.prepare()
   let link = server.getServerMethod() == 0 ? server.iTunesLink : server.iTunesLinkExternal

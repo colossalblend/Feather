@@ -2,10 +2,15 @@ import Foundation
 @main struct CoverageTests {
  static func main() {
   let coverage = PayloadCoverage()
+  assert(coverage.fraction == 0)
   assert(!coverage.record(rangeHeader: "bytes=0-1023", size: 10000))
+  assert(!coverage.record(rangeHeader: "bytes=0-511", size: 10000))
+  assert(coverage.fraction == 1024.0 / 10000)
   assert(!coverage.record(rangeHeader: "bytes=5000-", size: 10000))
+  assert(coverage.fraction == 6024.0 / 10000)
   assert(coverage.record(rangeHeader: "bytes=1024-4999", size: 10000))
   assert(coverage.isComplete)
+  assert(coverage.fraction == 1)
   assert(PayloadCoverage().record(rangeHeader: nil, size: 10000))
   assert(PayloadCoverage().record(rangeHeader: "bytes=0-", size: 10000))
   assert(PayloadCoverage().record(rangeHeader: "bytes=-10000", size: 10000))
@@ -24,6 +29,7 @@ import Foundation
   let resized = PayloadCoverage()
   assert(!resized.record(rangeHeader: "bytes=0-49", size: 100))
   assert(!resized.record(rangeHeader: "bytes=50-", size: 101))
+  assert(resized.fraction == 51.0 / 101)
   assert(!PayloadCoverage().record(rangeHeader: "bytes=+0-", size: 100))
   assert(PayloadCoverage().record(rangeHeader: "Bytes=0-", size: 100))
   print("Payload range checks passed")

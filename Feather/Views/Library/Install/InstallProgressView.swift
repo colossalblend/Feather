@@ -43,7 +43,7 @@ struct InstallProgressView: View {
 		let current = stage
 		VStack(alignment: .leading, spacing: 10) {
 			HStack(spacing: 12) {
-				FRAppIconView(app: app)
+				FRAppIconView(app: app, size: 44)
 					.frame(width: 44, height: 44)
 					.accessibilityHidden(true)
 				VStack(alignment: .leading, spacing: 3) {

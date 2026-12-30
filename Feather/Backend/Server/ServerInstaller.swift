@@ -37,15 +37,10 @@ class ServerInstaller: Identifiable, ObservableObject {
 		return _payloadCoverage
 	}
 
-	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) throws {
+	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) {
 		self.app = app
 		self.viewModel = viewModel
         _semiLocalHost = InstallationLinks.semiLocalHost(wifiAddress: Self.getLocalAddress(), onlyLocalhost: getIPFix())
-        do {
-            try _startServer()
-        } catch {
-            startupError = error
-        }
 	}
 	
 	deinit {
@@ -74,6 +69,7 @@ class ServerInstaller: Identifiable, ObservableObject {
     func prepare() async throws {
         try Task.checkCancellation()
         _resetAttempt()
+        viewModel.uploadProgress = 0
         manifestUrl = nil
         guard let packageUrl else { throw installationError("Missing IPA file.") }
         _ = try payloadSize(at: packageUrl)
@@ -212,6 +208,8 @@ class ServerInstaller: Identifiable, ObservableObject {
 					case .success:
 						if attempt.record(rangeHeader: range, size: size) {
 							self._updateStatus(.installing, for: attempt)
+						} else {
+							self._updateStatus(.sendingPayload, for: attempt)
 						}
 					case .failure(let error):
 						self._updateStatus(.broken(error), for: attempt)
@@ -248,6 +246,7 @@ class ServerInstaller: Identifiable, ObservableObject {
 			default: break
 			}
 			if case .broken = newStatus, attempt.isComplete { return }
+			if case .sendingPayload = newStatus { self.viewModel.uploadProgress = attempt.fraction }
 			self.viewModel.status = newStatus
 		}
 	}

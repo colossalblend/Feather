@@ -8,25 +8,24 @@
 import SwiftUI
 import NimbleViews
 import IDeviceSwift
-import OSLog
 
-// MARK: - View
 struct InstallPreviewView: View {
 	@Environment(\.dismiss) var dismiss
-
-	@AppStorage("Feather.useShareSheetForArchiving") private var _useShareSheet: Bool = false
-	@AppStorage("Feather.installationMethod") private var _installationMethod: Int = 0
+	@AppStorage("Feather.useShareSheetForArchiving") private var _useShareSheet = false
 	@State private var _isWebviewPresenting = false
+	@State private var started = false
+	@State private var checking = false
+	@State private var showRetry = false
+	@State private var confirmRetry = false
+	@State private var progressUnavailable = false
+	@State private var requestTask: Task<Void, Never>?
 	@State private var progressTask: Task<Void, Never>?
-	@State private var handoffTask: Task<Void, Never>?
-	@State private var isPreparingInstall = false
-	
-	var app: AppInfoPresentable
+
+	let app: AppInfoPresentable
+	let isSharing: Bool
 	@StateObject var viewModel: InstallerStatusViewModel
 	@StateObject var installer: ServerInstaller
-	
-	@State var isSharing: Bool
-	
+
 	init(app: AppInfoPresentable, isSharing: Bool = false) {
 		self.app = app
 		self.isSharing = isSharing
@@ -34,296 +33,194 @@ struct InstallPreviewView: View {
 		self._viewModel = StateObject(wrappedValue: viewModel)
 		self._installer = StateObject(wrappedValue: try! ServerInstaller(app: app, viewModel: viewModel))
 	}
-	
-	// MARK: Body
-	var body: some View {
-		let cornerRadius = {
-			if #available(iOS 26.0, *) {
-				28.0
-			} else {
-				10.5
-			}
-		}()
-		
-		ZStack {
-			InstallProgressView(app: app, viewModel: viewModel)
-			_status()
-			_button()
+
+	private var canRetry: Bool {
+		guard !checking, installer.packageUrl != nil, !_isWebviewPresenting else { return false }
+		switch viewModel.status {
+		case .broken, .completed(.failure): return true
+		case .ready, .sendingManifest: return showRetry
+		default: return false
 		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-		.background(Color(UIColor.secondarySystemBackground))
-		.cornerRadius(cornerRadius)
-		.padding()
+	}
+
+	var body: some View {
+		ScrollView {
+			VStack(spacing: 10) {
+				InstallProgressView(app: app, viewModel: viewModel, checking: checking,
+					sharing: isSharing, progressUnavailable: progressUnavailable)
+				if canRetry {
+					Button { confirmRetry = true } label: {
+						Label(installationText("Try Again", "Повторить"), systemImage: "arrow.clockwise")
+							.frame(maxWidth: .infinity, minHeight: 32)
+					}
+					.confirmationDialog(installationText("Send another request only if iOS didn’t start the installation.", "Повторите запрос, только если iOS не начала установку."), isPresented: $confirmRetry, titleVisibility: .visible) {
+						Button(installationText("Send Again", "Повторить запрос")) {
+							guard canRetry else { return }
+							_requestInstallation(useFallback: showRetry)
+						}
+					}
+				} else if case .completed(.success) = viewModel.status, let id = app.identifier {
+					Button { UIApplication.openApp(with: id) } label: {
+						Text(installationText("Open", "Открыть")).frame(maxWidth: .infinity, minHeight: 32)
+					}
+				}
+			}
+			.buttonStyle(.borderedProminent)
+			.padding(12)
+			.background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+			.padding(.horizontal)
+			.padding(.vertical, 18)
+		}
 		.sheet(isPresented: $_isWebviewPresenting) {
 			SafariRepresentableView(url: installer.pageEndpoint).ignoresSafeArea()
 		}
-		.onReceive(viewModel.$status) { newStatus in
-			if _installationMethod == 0 {
-				if case .ready = newStatus {
-					_openInstallation()
-				}
-				
-				if case .sendingPayload = newStatus {
-					handoffTask?.cancel()
-					handoffTask = nil
-					_isWebviewPresenting = false
-				}
-				
-				if case .installing = newStatus {
-					if progressTask == nil {
-						progressTask = startInstallProgressPolling(
-							bundleID: app.identifier!,
-							viewModel: viewModel
-						)
+		.onReceive(viewModel.$status) { status in
+			switch status {
+			case .sendingPayload, .installing:
+				_stopRequest()
+				if case .installing = status, !viewModel.isIDevice, progressTask == nil {
+					guard let id = app.identifier, !id.isEmpty else {
+						progressUnavailable = true
+						_stop()
+						return
 					}
+					progressTask = Task { await _pollProgress(for: id) }
 				}
-				
-				switch newStatus {
-				case .completed, .broken(_):
-					handoffTask?.cancel()
-					handoffTask = nil
-					progressTask?.cancel()
-					progressTask = nil
-					#if !targetEnvironment(macCatalyst)
-					BackgroundAudioManager.shared.stop()
-					#endif
-				default:
-					break
-				}
+			case .completed, .broken: _stop()
+			default: break
 			}
 		}
-		.onAppear(perform: _install)
-		
-		#if !targetEnvironment(macCatalyst)
-		.onAppear {
-			BackgroundAudioManager.shared.start()
+		.task {
+			guard !started else { return }
+			started = true
+			await _install()
 		}
-		#endif
-		
-		.onDisappear {
-			handoffTask?.cancel()
-			handoffTask = nil
-			progressTask?.cancel()
-			progressTask = nil
-			
-			#if !targetEnvironment(macCatalyst)
-			BackgroundAudioManager.shared.stop()
-			#endif
-		}
+		.onDisappear(perform: _stop)
 	}
-	
-	@ViewBuilder
-	private func _status() -> some View {
-		VStack(alignment: .leading, spacing: 6) {
-			Label(isPreparingInstall ? String.localized("Checking installation") : viewModel.statusLabel, systemImage: viewModel.statusImage)
-			if case .broken(let error) = viewModel.status {
-				Text(error.localizedDescription).font(.caption).foregroundStyle(.secondary)
-			}
-		}
-			.padding()
-			.labelStyle(.titleAndIcon)
-			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-			.animation(.smooth, value: viewModel.statusImage)
-	}
-	
-    private var _canRetry: Bool {
-        switch viewModel.status {
-        case .broken, .ready: return !isPreparingInstall
-        default: return false
-        }
-    }
 
-	@ViewBuilder
-	private func _button() -> some View {
-		ZStack {
-			if _canRetry, installer.packageUrl != nil {
-				Button {
-					Task { await _prepareInstallation() }
-				} label: {
-					NBButton("Retry", systemImage: "arrow.clockwise", style: .text)
-				}
-				.padding()
-			} else if viewModel.isCompleted {
-				Button {
-					UIApplication.openApp(with: app.identifier ?? "")
-				} label: {
-					NBButton("Open", systemImage: "", style: .text)
-				}
-				.padding()
-				.compatTransition()
-			}
-		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-		.animation(.easeInOut(duration: 0.3), value: viewModel.isCompleted)
+	private func _stopRequest() {
+		requestTask?.cancel()
+		requestTask = nil
+		checking = false
+		showRetry = false
+		confirmRetry = false
+		_isWebviewPresenting = false
 	}
-	
-	private func _install() {
-		guard isSharing || app.identifier != Bundle.main.bundleIdentifier! || _installationMethod == 1 else {
-			UIAlertController.showAlertWithOk(
-				title: .localized("Install"),
-				message: .localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name)
-			)
+
+	private func _stop() {
+		_stopRequest()
+		progressTask?.cancel()
+		progressTask = nil
+		#if !targetEnvironment(macCatalyst)
+		BackgroundAudioManager.shared.stop()
+		#endif
+	}
+
+	@MainActor
+	private func _install() async {
+		guard isSharing || app.identifier != Bundle.main.bundleIdentifier || viewModel.isIDevice else {
+			viewModel.status = .broken(installer.installationError(.localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name)))
 			return
 		}
-				
-		Task.detached {
-			do {
-				let handler = await ArchiveHandler(app: app, viewModel: viewModel)
-				try await handler.move()
-				
-				let packageUrl = try await handler.archive()
-				
-				if await !isSharing {
-					if await _installationMethod == 0 {
-						await MainActor.run {
-							installer.packageUrl = packageUrl
-						}
-						await _prepareInstallation()
-						
-						if case .installing = await viewModel.status {
-							let task = await startInstallProgressPolling(
-								bundleID: app.identifier!,
-								viewModel: viewModel
-							)
-
-							await MainActor.run {
-								progressTask = task
-							}
-						}
-					} else if await _installationMethod == 1 {
-						let handler = await InstallationProxy(viewModel: viewModel)
-						try await handler.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier!)
-					}
-				} else {
-					let package = try await handler.moveToArchive(packageUrl, shouldOpen: !_useShareSheet)
-					
-					if await !_useShareSheet {
-						await MainActor.run {
-							dismiss()
-						}
-					} else {
-						if let package {
-							await MainActor.run {
-								dismiss()
-								UIActivityViewController.show(activityItems: [package])
-							}
-						}
-					}
-				}
-			} catch {
-				await progressTask?.cancel()
-				
-				await MainActor.run {
-					UIAlertController.showAlertWithOk(
-						title: .localized("Install"),
-						message: String(describing: error),
-						action: {
-							HeartbeatManager.shared.start(true)
-							dismiss()
-						}
-					)
-				}
-			}
-		}
-	}
-	
-	@MainActor
-	private func _prepareInstallation() async {
-		guard !isPreparingInstall else { return }
-		isPreparingInstall = true
-		defer { isPreparingInstall = false }
 		#if !targetEnvironment(macCatalyst)
 		BackgroundAudioManager.shared.start()
 		#endif
+		do {
+			let handler = ArchiveHandler(app: app, viewModel: viewModel)
+			try await handler.move()
+			try Task.checkCancellation()
+			let packageUrl = try await handler.archive()
+			try Task.checkCancellation()
+			if isSharing {
+				let package = try await handler.moveToArchive(packageUrl, shouldOpen: !_useShareSheet)
+				dismiss()
+				if _useShareSheet, let package { UIActivityViewController.show(activityItems: [package]) }
+			} else if viewModel.isIDevice {
+				let proxy = InstallationProxy(viewModel: viewModel)
+				try await proxy.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier)
+			} else {
+				installer.packageUrl = packageUrl
+				_requestInstallation(useFallback: false)
+			}
+		} catch {
+			guard !Task.isCancelled else { return }
+			viewModel.status = .broken(error)
+			if viewModel.isIDevice { HeartbeatManager.shared.start(true) }
+		}
+	}
+
+	@MainActor
+	private func _requestInstallation(useFallback: Bool) {
+		guard !checking else { return }
+		_stopRequest()
+		checking = true
 		viewModel.status = .none
-		do {
-			try await installer.prepare()
-			viewModel.status = .ready
-		} catch {
-			viewModel.status = .broken(error)
-		}
-	}
-
-	@MainActor
-	private func _openInstallation() {
-		handoffTask?.cancel()
-		let fullyLocal = installer.getServerMethod() == 0
-		let link = fullyLocal ? installer.iTunesLink : installer.iTunesLinkExternal
-		guard let url = URL(string: link) else { return }
-		// RyukSign: use the system scheme first, Safari only as a fallback.
-		UIApplication.shared.open(url) { opened in
-			Task { @MainActor in
-				if !opened {
-					if fullyLocal {
-						await _recoverInstallation()
-					} else {
+		#if !targetEnvironment(macCatalyst)
+		BackgroundAudioManager.shared.start()
+		#endif
+		requestTask = Task { @MainActor in
+			do {
+				if useFallback && installer.getServerMethod() == 0 {
+					guard try await installer.recoverToSemiLocal() else { throw URLError(.cannotConnectToHost) }
+				} else {
+					try await installer.prepare()
+				}
+				guard !Task.isCancelled else { return }
+				checking = false
+				if case .none = viewModel.status { viewModel.status = .ready }
+				while !Task.isCancelled {
+					guard case .ready = viewModel.status else { break }
+					let local = installer.getServerMethod() == 0
+					guard let url = URL(string: local ? installer.iTunesLink : installer.iTunesLinkExternal) else { throw URLError(.badURL) }
+					let opened = await UIApplication.shared.open(url)
+					guard !Task.isCancelled else { return }
+					// An accepted request can still be waiting for user confirmation.
+					if opened { break }
+					guard case .ready = viewModel.status else { break }
+					if !local {
 						_isWebviewPresenting = true
+						break
 					}
+					checking = true
+					guard try await installer.recoverToSemiLocal() else { throw URLError(.cannotConnectToHost) }
+					guard !Task.isCancelled else { return }
+					checking = false
 				}
+				try await Task.sleep(nanoseconds: 20_000_000_000)
+				showRetry = true
+			} catch {
+				guard !Task.isCancelled else { return }
+				viewModel.status = .broken(error)
 			}
-		}
-		handoffTask = Task { @MainActor in
-			// Never restart an accepted install or an open confirmation prompt.
-			try? await Task.sleep(nanoseconds: 20_000_000_000)
-			guard !Task.isCancelled, fullyLocal, case .ready = viewModel.status,
-				UIApplication.shared.applicationState == .active else { return }
-			await _recoverInstallation()
 		}
 	}
 
 	@MainActor
-	private func _recoverInstallation() async {
-		guard !isPreparingInstall, case .ready = viewModel.status else { return }
-		isPreparingInstall = true
-		defer { isPreparingInstall = false }
-		do {
-			if try await installer.recoverToSemiLocal() {
-				_openInstallation()
+	private func _pollProgress(for id: String) async {
+		var missingSamples = 0
+		while !Task.isCancelled {
+			let value = UIApplication.installProgress(for: id, makeSynchronous: false)
+			if let value, value.isFinite, value > 0 {
+				missingSamples = 0
+				progressUnavailable = false
+				viewModel.installProgress = min(value, 1)
+				if value >= 1 {
+					viewModel.status = .completed(.success(()))
+					return
+				}
+			} else {
+				// A disappearing progress object can also mean cancellation or failure.
+				missingSamples += 1
+				if missingSamples == 20 {
+					viewModel.installProgress = 0
+					progressUnavailable = true
+				}
+				if missingSamples >= 120 {
+					_stop()
+					return
+				}
 			}
-		} catch {
-			viewModel.status = .broken(error)
+			try? await Task.sleep(nanoseconds: 500_000_000)
 		}
-	}
-
-	private func startInstallProgressPolling(
-		bundleID: String,
-		viewModel: InstallerStatusViewModel
-	) -> Task<Void, Never> {
-
-		Task.detached(priority: .background) {
-			var hasStarted = false
-
-			while !Task.isCancelled {
-				let rawProgress = await UIApplication.installProgress(for: bundleID) ?? 0.0
-
-				if rawProgress > 0 {
-					hasStarted = true
-				}
-
-				let progress = await hasStarted
-					? _normalizeInstallProgress(rawProgress)
-					: 0.0
-
-				Logger.misc.info("Install progress for \(bundleID): \(progress)")
-
-				await MainActor.run {
-					viewModel.installProgress = progress
-				}
-
-				if hasStarted && rawProgress == 0 {
-					await MainActor.run {
-						viewModel.installProgress = 1.0
-						viewModel.status = .completed(.success(()))
-					}
-					break
-				}
-
-				try? await Task.sleep(nanoseconds: 250_000_000)
-			}
-		}
-	}
-
-	private func _normalizeInstallProgress(_ rawProgress: Double) -> Double {
-		min(1.0, max(0.0, (rawProgress - 0.6) / 0.3))
 	}
 }

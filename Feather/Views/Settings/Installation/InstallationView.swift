@@ -13,22 +13,23 @@ struct InstallationView: View {
 	@AppStorage("Feather.installationMethod") private var _installationMethod: Int = 0
 	@State private var _showMethodChangedAlert = false
 
-	private let _installationMethods: [String] = [
-		.localized("Server"),
-		.localized("idevice")
-	]
-	
 	// MARK: Body
 	var body: some View {
 		NBList(.localized("Installation")) {
 			Section {
-				Picker(.localized("Installation Type"), systemImage: "arrow.down.app", selection: $_installationMethod) {
-					ForEach(_installationMethods.indices, id: \.description) { index in
-						Text(_installationMethods[index]).tag(index)
-					}
+				Picker(selection: $_installationMethod) {
+					Text(installationText("Server (recommended)", "Сервер (рекомендуется)")).tag(0)
+					Text(installationText("iDevice (advanced)", "iDevice (для опытных)")).tag(1)
+				} label: {
+					Text(.localized("Installation Type"))
 				}
+				.pickerStyle(.inline)
 			} footer: {
-				Text(.localized("Server (Recommended):\nUses a locally hosted server and itms-services:// to install applications.\n\nIDevice (advanced):\nUses a VPN and a pairing file. Writes to AFC and manually calls installd, while monitoring install progress by using a callback\nAdvantage: It is very reliable, does not need SSL certificates or a externally hosted server. Rather, works similarly to a computer."))
+				if _installationMethod == 0 {
+					Text(installationText("A local server sends the IPA to iOS. Confirm the system prompt and keep the installation window open until the transfer finishes.", "Локальный сервер передаёт IPA в iOS. Подтвердите установку в системном окне и дождитесь окончания передачи, не закрывая окно установки."))
+				} else {
+					Text(installationText("Requires a VPN and a pairing file. iDevice installs directly and reports progress without an installation server.", "Нужны VPN и файл сопряжения. iDevice устанавливает приложение напрямую и сообщает о ходе установки без сервера."))
+				}
 			}
 			
 			if _installationMethod == 0 {
@@ -42,16 +43,13 @@ struct InstallationView: View {
 			_showMethodChangedAlert = true
 		}
 		.alert(.localized("Advanced Installation Method"), isPresented: $_showMethodChangedAlert) {
-			Button(.localized("Switch Back"), role: .destructive) {
+			Button(.localized("Switch Back"), role: .cancel) {
 				_installationMethod = 0
 			}
-			Button(.localized("OK"), role: .cancel) {}
+			Button(installationText("Use iDevice", "Использовать iDevice")) {}
 		} message: {
 			Text(.localized("idevice warning"))
 		}
-
-
-		.animation(.default, value: _installationMethod)
 	}
 }
 

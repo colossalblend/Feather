@@ -1,6 +1,5 @@
 import Foundation
 import Vapor
-import CryptoKit
 
 final class InstallerTransferServer {
  private let server: Application
@@ -8,9 +7,9 @@ final class InstallerTransferServer {
  init(ipa: URL, identifier: String, version: String, build: String,
       received: @escaping (InstallerReceipt) -> Void) throws {
   let port = Int.random(in: 20000...50000), token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-  let data = try Data(contentsOf: ipa)
+  let file = try InstallerHandoff.fingerprint(ipa)
   request = InstallerHandoff(source: URL(string: "http://127.0.0.1:\(port)/transfer/\(token)/Update.ipa")!,
-      sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), size: Int64(data.count),
+      sha256: file.sha256, size: file.size,
       identifier: identifier, version: version, build: build, token: token)
   try request.validate()
   server = Application(.production)
@@ -26,10 +25,8 @@ final class InstallerTransferServer {
    guard let body = req.body.data,
          let receipt = try? JSONDecoder().decode(InstallerReceipt.self, from: Data(body.readableBytesView)),
          receipt.build == expected.build, receipt.sha256 == expected.sha256,
-         receipt.cleanup.scheme == "http", receipt.cleanup.host == "127.0.0.1",
-         receipt.cleanup.port.map({ (1024...65535).contains($0) }) == true,
-         receipt.cleanup.path == "/complete/\(token)", receipt.cleanup.query == nil,
-         receipt.cleanup.user == nil, receipt.cleanup.password == nil else { return .badRequest }
+         let port = receipt.cleanup.port, (1024...65535).contains(port),
+         receipt.cleanup.absoluteString == "http://127.0.0.1:\(port)/complete/\(token)" else { return .badRequest }
    received(receipt)
    return .ok
   }

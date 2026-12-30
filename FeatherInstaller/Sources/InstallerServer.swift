@@ -46,9 +46,10 @@ final class InstallerServer {
    server.get("manifest.plist") { _ in Response(status: .ok, headers: ["Content-Type": "text/xml"], body: .init(data: manifestData)) }
    let ipa = self.ipa, coverage = self.coverage, delivered = self.delivered, size = request.size
    server.get("Update.ipa") { req -> Response in
+    let isDownload = req.method == .GET
     let range = req.headers.first(name: .range)
     return req.fileio.streamFile(at: ipa.path) { result in
-     if case .success = result, coverage.record(rangeHeader: range, size: size) { delivered() }
+     if isDownload, case .success = result, coverage.record(rangeHeader: range, size: size) { delivered() }
     }
    }
    try server.server.start()

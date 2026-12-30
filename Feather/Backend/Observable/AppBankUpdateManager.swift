@@ -16,6 +16,25 @@ struct AppBankUpdate: Equatable {
 }
 enum AppBankUpdateOutcome { case updateAvailable, upToDate, unavailable }
 
+private final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+ let limit: Int64
+ let progress: @Sendable (Int64) -> Void
+ init(limit: Int64, progress: @escaping @Sendable (Int64) -> Void) {
+  self.limit = limit
+  self.progress = progress
+ }
+ func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                 newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+  completionHandler(request.url.map(AppBankRelease.trusted) == true ? request : nil)
+ }
+ func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+ func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                 totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+  guard totalBytesWritten <= limit else { downloadTask.cancel(); return }
+  progress(totalBytesWritten)
+ }
+}
+
 @MainActor
 final class AppBankUpdateManager: ObservableObject {
  static let shared = AppBankUpdateManager()
@@ -25,6 +44,10 @@ final class AppBankUpdateManager: ObservableObject {
  @Published private(set) var isWorking = false
  @Published private(set) var isInstalling = false
  @Published private(set) var stage: String?
+ @Published private(set) var downloaded: Int64?
+ @Published private(set) var lastChecked = UserDefaults.standard.object(forKey: "AppBank.lastReleaseCheck") as? Date
+ private var downloadID: UUID?
+ private var handoffID: UUID?
  @Published private(set) var errorMessage: String?
  @Published private(set) var hasPreparedUpdate = false
  @Published private(set) var preparedUpdateURL: URL?
@@ -36,7 +59,7 @@ final class AppBankUpdateManager: ObservableObject {
  private let cache = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AppBankUpdate", isDirectory: true)
  private var endpoint: URL {
   if let value = Bundle.main.object(forInfoDictionaryKey: "AppBankReleaseEndpoint") as? String,
-     let url = URL(string: value), url.scheme == "https", url.host == "cert.appbank.pw", url.user == nil, url.password == nil { return url }
+      let url = URL(string: value), AppBankRelease.trusted(url) { return url }
   return URL(string: "https://cert.appbank.pw/feather_update.php?mode=local")!
  }
  private init() {
@@ -50,24 +73,30 @@ final class AppBankUpdateManager: ObservableObject {
 
  @discardableResult
  func check(presenting: Bool = true, manual: Bool = false) async -> AppBankUpdateOutcome {
-  guard !isChecking, !isWorking else { return .unavailable }
+  guard !isChecking, !isWorking, !isInstalling else { return .unavailable }
   guard AppBankUpdatePreferences.shouldCheck(manual: manual) else { return .unavailable }
   isChecking = true
   defer { isChecking = false }
   do {
    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
    request.setValue(NBFetchService.userAgent, forHTTPHeaderField: "User-Agent")
-   let (data, response) = try await URLSession.shared.data(for: request)
-   guard (response as? HTTPURLResponse)?.statusCode == 200 else { return .unavailable }
+   let (data, response) = try await URLSession.shared.data(for: request, delegate: ReleaseDownload(limit: 65536) { _ in })
+   guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 65536,
+         response.url.map(AppBankRelease.trusted) == true else { return .unavailable }
    let release = try JSONDecoder().decode(AppBankRelease.self, from: data)
    try release.validate()
    guard AppBankUpdatePreferences.shouldCheck(manual: manual) else { return .unavailable }
-   guard release.build != Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+   lastChecked = Date()
+   UserDefaults.standard.set(lastChecked, forKey: "AppBank.lastReleaseCheck")
+   if available?.release != release {
+    preparedUpdateURL = nil; hasPreparedUpdate = false; errorMessage = nil; stage = nil
+   }
+   guard release.build != Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+         release.isNewer(than: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") else {
     available = nil
     preparedUpdateURL = nil
     return .upToDate
    }
-   if available?.release != release { preparedUpdateURL = nil }
    available = AppBankUpdate(release: release)
    if presenting, manual || shownBuild != release.build {
     shownBuild = release.build
@@ -78,7 +107,7 @@ final class AppBankUpdateManager: ObservableObject {
  }
 
  func install() {
-  guard let update = available, !isWorking, !isInstalling else { return }
+  guard let update = available, !isChecking, !isWorking, !isInstalling else { return }
   isWorking = true
   #if !targetEnvironment(macCatalyst)
   BackgroundAudioManager.shared.start()
@@ -119,8 +148,13 @@ final class AppBankUpdateManager: ObservableObject {
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     let source = cache.appendingPathComponent("Source.ipa")
     // Download the main update while preparing the first Installer installation.
-    let needsSigning = cached != expected || !FileManager.default.fileExists(atPath: ipa.path)
-    let downloading = Task { if needsSigning { try await downloadSource(update.release, to: source) } }
+    let signedHash = cached?["signedHash"]
+    var validCache = false
+    if let signedHash, cached?.filter({ $0.key != "signedHash" }) == expected {
+     validCache = await Task.detached(priority: .utility) { (try? Self.fileHash(ipa)) == signedHash }.value
+    }
+    let needsSigning = !validCache
+    let downloading = Task { if needsSigning { try await downloadSource(update.release, to: source, showProgress: true) } }
     defer { downloading.cancel() }
     if usesExternalInstaller, !installerAvailable {
      try await prepareInstaller(update.release.installer, p12: p12, profile: profile, password: password)
@@ -134,10 +168,13 @@ final class AppBankUpdateManager: ObservableObject {
      stage = "Подпись выбранным сертификатом…"
      let identifier = Bundle.main.bundleIdentifier ?? "thewonderofyou.Feather"
      let directory = cache
-     try await Task.detached(priority: .utility) {
+     let digest = try await Task.detached(priority: .utility) {
       try Self.prepareIPA(release: update.release, source: source, destination: ipa, directory: directory, p12: p12, profile: profile, password: password, identifier: identifier)
+      return try Self.fileHash(ipa)
      }.value
-     try JSONEncoder().encode(expected).write(to: marker, options: .atomic)
+     var record = expected
+     record["signedHash"] = digest
+     try JSONEncoder().encode(record).write(to: marker, options: .atomic)
     }
     guard Storage.shared.selectedCertificate()?.uuid == uuid else {
      throw AppBankUpdateError.message("Сертификат изменился. Повтори обновление.")
@@ -149,6 +186,10 @@ final class AppBankUpdateManager: ObservableObject {
      let viewModel = InstallerStatusViewModel(isIdevice: true)
      let proxy = InstallationProxy(viewModel: viewModel)
      try await proxy.install(at: ipa, suspend: true)
+     stage = "Запрос передан iOS. Проверь обновление на экране «Домой»."
+     #if !targetEnvironment(macCatalyst)
+     BackgroundAudioManager.shared.stop()
+     #endif
     } else {
      preparedUpdateURL = ipa
      try await waitForInstaller()
@@ -158,7 +199,8 @@ final class AppBankUpdateManager: ObservableObject {
     }
     isWorking = false
    } catch {
-    bootstrap = nil; transfer = nil; handoffTimeout?.cancel()
+    bootstrap = nil; transfer = nil; handoffTimeout?.cancel(); handoffID = nil
+    downloadID = nil; downloaded = nil
     isWorking = false
     errorMessage = error.localizedDescription
     isInstalling = false
@@ -172,15 +214,33 @@ final class AppBankUpdateManager: ObservableObject {
 
  private var installerAvailable: Bool { UIApplication.shared.canOpenURL(URL(string: "\(InstallerHandoff.scheme)://install")!) }
 
- private func downloadSource(_ release: AppBankRelease, to source: URL) async throws {
+ private func downloadSource(_ release: AppBankRelease, to source: URL, showProgress: Bool = false) async throws {
   try release.validate()
-  if (try? Data(contentsOf: source)).map(Self.hash) == release.sha256 { return }
-  let (temporary, response) = try await URLSession.shared.download(for: URLRequest(url: release.downloadURL, timeoutInterval: 120))
+  let id = UUID()
+  if showProgress { downloadID = id; downloaded = 0 }
+  defer { if downloadID == id { downloadID = nil; downloaded = nil } }
+  let cached = await Task.detached(priority: .utility) { (try? Self.fileHash(source, size: release.size)) == release.sha256 }.value
+  try Task.checkCancellation()
+  if cached { return }
+  let delegate = ReleaseDownload(limit: release.size) { [weak self] bytes in
+   guard showProgress else { return }
+   Task { @MainActor in
+    guard let self, self.downloadID == id, bytes > (self.downloaded ?? 0) else { return }
+    self.downloaded = bytes
+   }
+  }
+  let request = URLRequest(url: release.downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+  let (temporary, response) = try await URLSession.shared.download(for: request, delegate: delegate)
   defer { try? FileManager.default.removeItem(at: temporary) }
-  guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https", response.url?.host == "cert.appbank.pw" else { throw AppBankUpdateError.message("Не удалось скачать обновление.") }
-  let data = try Data(contentsOf: temporary)
-  guard data.count == release.size, Self.hash(data) == release.sha256 else { throw AppBankUpdateError.message("Файл обновления повреждён. Повтори скачивание.") }
-  try data.write(to: source, options: .atomic)
+  guard (response as? HTTPURLResponse)?.statusCode == 200, response.url.map(AppBankRelease.trusted) == true else { throw AppBankUpdateError.message("Не удалось скачать обновление.") }
+  let digest = try await Task.detached(priority: .utility) { try Self.fileHash(temporary, size: release.size) }.value
+  try Task.checkCancellation()
+  guard digest == release.sha256 else { throw AppBankUpdateError.message("Файл обновления повреждён. Повтори скачивание.") }
+  if FileManager.default.fileExists(atPath: source.path) {
+   _ = try FileManager.default.replaceItemAt(source, withItemAt: temporary)
+  } else {
+   try FileManager.default.moveItem(at: temporary, to: source)
+  }
  }
 
  private func prepareInstaller(_ release: AppBankInstallerRelease?, p12: URL, profile: URL, password: String) async throws {
@@ -193,7 +253,7 @@ final class AppBankUpdateManager: ObservableObject {
    try Self.prepareIPA(release: release.release, source: source, destination: signed, directory: directory,
        p12: p12, profile: profile, password: password, identifier: InstallerHandoff.bundleIdentifier, sourceIdentifier: InstallerHandoff.bundleIdentifier)
   }.value
-  let model = InstallerBootstrapApp()
+  let model = InstallerBootstrapApp(version: release.version)
   let status = InstallerStatusViewModel(isIdevice: false)
   let server = try ServerInstaller(app: model, viewModel: status)
   server.packageUrl = signed; bootstrap = server
@@ -218,28 +278,35 @@ final class AppBankUpdateManager: ObservableObject {
 
  private func handoff(_ ipa: URL, update: AppBankUpdate) async throws {
   transfer = nil; handoffTimeout?.cancel()
+  let id = UUID()
+  handoffID = id
   let server = try InstallerTransferServer(ipa: ipa, identifier: Bundle.main.bundleIdentifier ?? "", version: update.version, build: update.build) { [weak self] receipt in
    Task { @MainActor in
-    guard let self else { return }
+    guard let self, self.handoffID == id else { return }
+    self.handoffID = nil
     UserDefaults.standard.set(try? JSONEncoder().encode(receipt), forKey: "AppBank.installerReceipt")
     self.stage = "Файл сохранён в Installer. Подтверди установку Feather."
     self.handoffTimeout?.cancel()
     try? await Task.sleep(nanoseconds: 500_000_000)
+    guard self.handoffID == nil else { return }
     self.transfer = nil
+    self.isInstalling = false
     #if !targetEnvironment(macCatalyst)
     BackgroundAudioManager.shared.stop()
     #endif
    }
   }
   transfer = server
+  isInstalling = true; stage = "Передача обновления в Installer…"
   guard await UIApplication.shared.open(try server.request.link()) else {
    transfer = nil
    throw AppBankUpdateError.message("Не удалось открыть Installer. Вернись в Feather и повтори передачу.")
   }
-  isInstalling = true; stage = "Передача обновления в Installer…"
+  guard handoffID == id else { return }
   handoffTimeout = Task { [weak self] in
    try? await Task.sleep(nanoseconds: 180_000_000_000)
-   guard !Task.isCancelled, let self else { return }
+   guard !Task.isCancelled, let self, self.handoffID == id else { return }
+   self.handoffID = nil; self.stage = nil
    self.transfer = nil; self.isInstalling = false
    self.errorMessage = "Installer не подтвердил получение файла. Вернись в Feather и повтори передачу."
    #if !targetEnvironment(macCatalyst)
@@ -261,6 +328,20 @@ final class AppBankUpdateManager: ObservableObject {
   }
  }
 
+ nonisolated private static func fileHash(_ url: URL, size: Int64? = nil) throws -> String {
+  let file = try FileHandle(forReadingFrom: url)
+  defer { try? file.close() }
+  var sha = SHA256()
+  var count: Int64 = 0
+  while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
+   count += Int64(chunk.count)
+   sha.update(data: chunk)
+  }
+  guard count > 0, size == nil || count == size else {
+   throw AppBankUpdateError.message("Размер файла не совпадает. Повтори загрузку обновления.")
+  }
+  return sha.finalize().map { String(format: "%02x", $0) }.joined()
+ }
  nonisolated private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
  nonisolated private static func prepareIPA(release: AppBankRelease, source: URL, destination: URL, directory: URL, p12: URL, profile: URL, password: String, identifier: String, sourceIdentifier: String = "thewonderofyou.Feather") throws {
   let work = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -276,7 +357,7 @@ final class AppBankUpdateManager: ObservableObject {
   try release.validateBundle(info, identifier: sourceIdentifier)
   // Self updates bypass all user rename, PPQ, tweak and custom-version options.
   info["CFBundleIdentifier"] = identifier
-  if sourceIdentifier == "thewonderofyou.Feather" { info["AppBankUpdateURL"] = "https://cert.appbank.pw/feather_update.php?mode=local" }
+  if sourceIdentifier == "thewonderofyou.Feather" { info["AppBankReleaseEndpoint"] = "https://cert.appbank.pw/feather_update.php?mode=local" }
   try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0).write(to: infoURL, options: .atomic)
   var signingError: Error?
   let success = Zsign.sign(appPath: app.path, provisionPath: profile.path, p12Path: p12.path, p12Password: password, removeProvision: true) { _, error in signingError = error }
@@ -298,7 +379,7 @@ final class AppBankUpdateManager: ObservableObject {
 
 private struct InstallerBootstrapApp: AppInfoPresentable {
  var name: String? { "Feather Installer" }
- var version: String? { "1.0.0" }
+ let version: String?
  var identifier: String? { InstallerHandoff.bundleIdentifier }
  var date: Date? { nil }
  var icon: String? { nil }

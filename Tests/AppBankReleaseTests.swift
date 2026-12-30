@@ -9,6 +9,21 @@ struct ReleaseTests {
   }
   func fails(_ action: () throws -> Void) { do { try action(); fatalError("Expected validation failure") } catch {} }
   try release().validate()
+  fails { try release(url: "https://cert.appbank.pw:8443/Feather.ipa").validate() }
+  fails { try release(url: "https://cert.appbank.pw/Feather.ipa#other").validate() }
+  fails { try release(sha: hash + "\n").validate() }
+  var invalidPair = release()
+  invalidPair.installer = AppBankInstallerRelease(build: "123", version: "1.1.0", size: 125,
+   downloadURL: URL(string: "https://wrong.example/FeatherInstaller.ipa")!, sha256: hash)
+  fails { try invalidPair.validate() }
+  precondition(release().isNewer(than: "2.9.1"))
+  precondition(release().isNewer(than: "2.9"))
+  precondition(!release().isNewer(than: "2.9.2"))
+  precondition(!release().isNewer(than: "2.10.0"))
+  precondition(!release().isNewer(than: "2.9.2-debug"))
+  precondition(!release().isNewer(than: ""))
+  precondition(!release().isNewer(than: "2..0"))
+  precondition(!release().isNewer(than: "2.9.1.0"))
   fails { try release(url: "http://cert.appbank.pw/Feather.ipa").validate() }
   fails { try release(url: "https://evil.example/Feather.ipa").validate() }
   fails { try release(url: "https://cert.appbank.pw.evil.example/Feather.ipa").validate() }
@@ -33,6 +48,6 @@ struct ReleaseTests {
   precondition(AppBankUpdatePreferences.shouldCheck(manual: true, defaults: defaults))
   defaults.set(true, forKey: AppBankUpdatePreferences.automaticKey)
   precondition(AppBankUpdatePreferences.shouldCheck(manual: false, defaults: defaults))
-  print("12 release validation and 4 update preference checks passed")
+  print("Release validation, version ordering and update preferences passed")
  }
 }

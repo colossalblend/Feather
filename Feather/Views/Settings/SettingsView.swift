@@ -120,9 +120,14 @@ extension SettingsView {
 					}
 				}
 			}
-			.disabled(_updates.isChecking)
+			.disabled(_updates.isChecking || _updates.isWorking || _updates.isInstalling)
 		} footer: {
-			Text(verbatim: .localized("Version %@", arguments: Bundle.main.version))
+			VStack(alignment: .leading, spacing: 3) {
+				Text(verbatim: .localized("Version %@", arguments: Bundle.main.version))
+				if let date = _updates.lastChecked {
+					Text("Последняя проверка: \(date.formatted(date: .abbreviated, time: .shortened))")
+				}
+			}
 		}
 	}
 

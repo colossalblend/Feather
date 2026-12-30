@@ -15,12 +15,28 @@ struct AppBankRelease: Decodable, Equatable {
  let downloadURL: URL
  let sha256: String
  var installer: AppBankInstallerRelease? = nil
+ static func trusted(_ url: URL) -> Bool {
+  url.scheme == "https" && url.host == "cert.appbank.pw" && (url.port ?? 443) == 443 &&
+   url.user == nil && url.password == nil && url.fragment == nil
+ }
+ private static func components(_ raw: String) -> [Int]? {
+  let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+  guard (2...3).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { return nil }
+  let numbers = parts.compactMap { Int($0) }
+  guard numbers.count == parts.count else { return nil }
+  return numbers.count == 2 ? numbers + [0] : numbers
+ }
+ // Git hashes identify a build, but cannot establish its order.
+ func isNewer(than installed: String) -> Bool {
+  guard let current = Self.components(installed), let target = Self.components(version) else { return false }
+  return current.lexicographicallyPrecedes(target)
+ }
  func validate() throws {
-  guard !build.isEmpty, !version.isEmpty, size > 0, size <= 300_000_000,
-   downloadURL.scheme == "https", downloadURL.host == "cert.appbank.pw",
-   downloadURL.user == nil, downloadURL.password == nil,
-   sha256.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
+  guard !build.isEmpty, Self.components(version) != nil, size > 0, size <= 300_000_000,
+   Self.trusted(downloadURL), sha256.utf8.count == 64,
+   sha256.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase })
   else { throw AppBankUpdateError.message("Некорректные данные обновления.") }
+  try installer?.release.validate()
  }
  func validateBundle(_ info: [String: Any], identifier: String = "thewonderofyou.Feather") throws {
   guard info["CFBundleIdentifier"] as? String == identifier,

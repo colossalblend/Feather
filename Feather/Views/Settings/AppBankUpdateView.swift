@@ -26,6 +26,7 @@ struct AppBankUpdateView: View {
 		ScrollView {
 			VStack(spacing: 20) {
 				_header
+				_status
 				_notes
 			}
 			.frame(maxWidth: .infinity)
@@ -56,7 +57,7 @@ struct AppBankUpdateView: View {
 		.onPreferenceChange(_UpdateFooterHeight.self) { height in
 			if height > 0 { _footerHeight = height }
 		}
-		.presentationDetents([.height(_contentHeight + _footerHeight)])
+		.presentationDetents([.height(_contentHeight + _footerHeight), .large])
 		.presentationDragIndicator(.hidden)
 		.interactiveDismissDisabled(manager.isWorking)
 		.modifier(_SheetCorners())
@@ -88,7 +89,7 @@ struct AppBankUpdateView: View {
 
 	private var _versionLine: String {
 		var parts: [String] = []
-		if !_update.version.isEmpty { parts.append("Feather \(_update.version)") }
+		if !_update.version.isEmpty { parts.append("\(Bundle.main.version) → \(_update.version)") }
 		if _update.size > 0 { parts.append(_update.sizeText) }
 		return parts.joined(separator: " • ")
 	}
@@ -112,24 +113,34 @@ struct AppBankUpdateView: View {
 		}
 	}
 
-	private var _buttons: some View {
-		VStack(spacing: 10) {
-			// Ставится поверх: bundle id тот же, поэтому сертификаты,
-			// источники и приложения внутри Feather остаются на месте.
-			Text(verbatim: .localized("Your certificates, sources and apps will be kept."))
-				.font(.caption)
-				.foregroundStyle(.secondary)
-				.multilineTextAlignment(.center)
-				.fixedSize(horizontal: false, vertical: true)
-				.frame(maxWidth: .infinity)
-				.padding(.bottom, 2)
-
+	private var _status: some View {
+		VStack(alignment: .leading, spacing: 12) {
+			Label(manager.usesExternalInstaller ? "Feather Installer" : "Установка через сопряжение",
+			      systemImage: manager.usesExternalInstaller ? "square.and.arrow.down" : "link")
+				.font(.headline)
+			if let bytes = manager.downloaded {
+				ProgressView(value: Double(bytes), total: Double(_update.size))
+				Text("\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) / \(_update.sizeText)")
+					.font(.caption).monospacedDigit().foregroundStyle(.secondary)
+			}
 			if let stage = manager.stage {
-				Text(stage).font(.footnote).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+				HStack(alignment: .top, spacing: 10) {
+					if manager.downloaded == nil && (manager.isWorking || manager.isInstalling) { ProgressView() }
+					Text(stage).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+				}
+			} else if manager.errorMessage == nil {
+				Text(manager.usesExternalInstaller
+					? "Сначала подтверди установку Installer, если его ещё нет. Вернись в Feather, чтобы передать обновление и подтвердить установку в iOS."
+					: "Оставь сопряжение активным до передачи обновления в iOS.")
+					.font(.subheadline).fixedSize(horizontal: false, vertical: true)
 			}
 			if let error = manager.errorMessage {
-				Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+				Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red)
+					.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
 			}
+			Divider()
+			Text("Подпись выполняется на устройстве. Перед установкой Feather сохранит копию настроек и списка источников. Не удаляй приложение.")
+				.font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 			if let ipa = manager.preparedUpdateURL, manager.errorMessage != nil {
 				ShareLink(item: ipa) {
 					NBSheetButton(title: "Передать IPA в установщик", systemImage: "square.and.arrow.up", style: .prominent)
@@ -138,6 +149,14 @@ struct AppBankUpdateView: View {
 					.font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
 					.fixedSize(horizontal: false, vertical: true)
 			}
+		}
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.padding(16)
+		.background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+	}
+
+	private var _buttons: some View {
+		VStack(spacing: 10) {
 			Button {
 				manager.install()
 			} label: {
@@ -148,7 +167,7 @@ struct AppBankUpdateView: View {
 				)
 			}
 
-			.disabled(manager.isWorking || manager.isInstalling)
+			.disabled(manager.isChecking || manager.isWorking || manager.isInstalling)
 			Button {
 				dismiss()
 			} label: {

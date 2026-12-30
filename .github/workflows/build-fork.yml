@@ -9,6 +9,14 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: macOS build host
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-latest
+          - macos-15
+        default: macos-15-intel
       installer_only:
         description: Build only Installer when the main IPA is already available
         type: boolean
@@ -16,7 +24,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

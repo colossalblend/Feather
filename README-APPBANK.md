@@ -1,4 +1,27 @@
-# Feather AppBank 2.9.2
+# Feather AppBank 2.10.0 · Installer 1.1.0
+
+## Установка и обновление
+
+В библиотеке открой установку подписанного приложения. Окно показывает упаковку, ожидание iOS, передачу и установку. Для частичных запросов учитываются только уникальные диапазоны. Если iOS перестала сообщать прогресс, проверь экран «Домой». Повторяй запрос только при отсутствии начавшейся установки. Окно можно развернуть.
+
+**Настройки → Проверить обновления** запрашивает `https://cert.appbank.pw/feather_update.php?mode=local`. Там же можно отключить проверку при запуске. Установка начинается только по нажатию. Публикуй каждый следующий выпуск с новым, большим номером версии: смена Git-хеша сама по себе больше не вызывает обновление.
+
+1. Выбери действующий сертификат и не удаляй установленный Feather. Сохрани отдельную копию сертификата: автоматическая резервная копия содержит только настройки и источники.
+2. При первой установке через сервер подтверди установку Feather Installer и вернись в Feather. Приложение проверяет размер и SHA-256 исходных файлов, сверяет `Info.plist` и подписывает их на устройстве. Сертификат и пароль в Installer не передаются.
+3. Installer принимает подписанный IPA локально. Подтверди системный запрос и открой обновлённый Feather. Получение файла установщиком ещё не означает, что iOS установила приложение.
+4. При обрыве предусмотрена одна автоматическая повторная передача для временных сетевых ошибок. Если файл сохранён, повтори установку из Installer. При отсутствии Installer и его описания в ответе сервера можно экспортировать подписанный IPA. Режим iDevice использует существующее сопряжение.
+
+Владельцам 2.9.2 сборки `1e857e5` при первом переходе потребуется передать подписанный IPA в другой установщик либо использовать сопряжение. Логика новой версии появится после её установки.
+
+### Сборка и выпуск
+
+Запусти **Build fork** на ветке `appbank-2.10.0`, оставив `installer_only=false`. Полная сборка создаёт `Feather-ipa`, `FeatherInstaller-ipa` и `Feather-OTA`. Последний артефакт содержит `feather_release.json`, рассчитанный по двум исходным IPA из того же запуска. CI не публикует обновление. Для повторной проверки помести обе IPA в один каталог и выполни `python3 Tests/release_pair.py packages "$(git rev-parse --short HEAD)"` на коммите сборки с каталогом `packages`.
+
+До публикации проверь на тестовом iPhone и iPad: обновление поверх старой версии с тем же идентификатором и командой подписи, холодный запуск и сохранность источников, Wi-Fi и мобильную сеть, отмену системного запроса, повтор после обрыва и отсутствие повторного предложения текущего выпуска. Проверь отключение автоматического поиска и ручную проверку.
+
+Для рабочего канала сохрани предыдущую пару с манифестом, подготовь **оригинальные** `Feather.ipa`, `FeatherInstaller.ipa` и `feather_release.json` вместе, переключи комплект атомарно и сверяй доступные по HTTPS байты с хешами ответа `mode=local`. Индивидуально подписанные файлы в общий канал не помещай. При проблемах верни весь предыдущий комплект и выпусти исправление с большим номером. Откат канала не откатит уже установленные приложения.
+
+## Earlier AppBank changes (2.9.2)
 
 Preserves the AppBank catalog, certificate import names, Russian translation and AppBank updater.
 
@@ -8,7 +31,7 @@ Preserves the AppBank catalog, certificate import names, Russian translation and
 - Handles server startup errors, missing SSL files and wildcard SSL hostnames.
 - Encodes nested installation URLs correctly for names containing special characters.
 - Opens itms-services directly with Safari fallback; provides Retry and explicit waiting/error status.
-- Polls installation progress every 250 ms instead of every 1 ms.
+- Polls installation progress every 500 ms in 2.10.0 and stops after repeated missing readings.
 
 ## Repository download routing
 
@@ -24,7 +47,7 @@ Semi-local uses the same public manifest services as RyukSign. IPAs remain on-de
 
 ## Validation
 
-GitHub Actions runs 14 regression assertions and compiles the iOS application on macOS. Device tests on Wi-Fi and mobile data are still required: compilation does not verify installd, carrier DNS, VPN behaviour or certificate validity.
+GitHub Actions runs the Swift regression suites, repository download tests and package checks, and compiles both iOS applications on macOS. Device tests on Wi-Fi and mobile data are still required: compilation does not verify installd, carrier DNS, VPN behaviour or certificate validity.
 
 ## 2.9.2 self updates
 

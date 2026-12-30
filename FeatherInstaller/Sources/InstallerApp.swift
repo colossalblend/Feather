@@ -52,12 +52,24 @@ final class InstallerModel: ObservableObject {
   }
  }
  func open(_ url: URL) {
+  if url.absoluteString == "\(InstallerHandoff.scheme)://resume" { return }
   do { let request = try InstallerHandoff.parse(url); receive(request) }
   catch { self.error = error.localizedDescription }
  }
  func retry() { if let pending { receive(pending) } }
  private func receive(_ request: InstallerHandoff) {
-  guard !busy else { return }
+  guard !busy else {
+   let same = pending.map { request.canResumeTransfer(from: $0) } ?? false
+   stage = same ? "Эта версия уже передана в Installer. Проверь установку на экране «Домой»." : "Сначала заверши предыдущую установку."
+   Task {
+    var ack = URLRequest(url: request.acknowledgement, timeoutInterval: 3)
+    ack.httpMethod = "POST"
+    ack.httpBody = try? JSONEncoder().encode(InstallerReceipt(build: request.build, sha256: request.sha256,
+        cleanup: URL(string: "http://127.0.0.1:\(request.receiptPort)/complete/\(request.token)")!, busy: true))
+    _ = try? await URLSession.shared.data(for: ack, delegate: LocalTransfer())
+   }
+   return
+  }
   busy = true; error = nil; pending = request; saved = false
   BackgroundAudioManager.shared.start()
   Task {

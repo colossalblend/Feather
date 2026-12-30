@@ -15,6 +15,13 @@ struct InstallerHandoff: Codable, Equatable {
  let build: String
  let token: String
 
+ // Keep the cleanup address in Feather's receipt valid when retrying a saved IPA.
+ var receiptPort: Int { 50001 + (Int(token.prefix(6), radix: 16) ?? 0) % 10000 }
+ func canResumeTransfer(from previous: Self) -> Bool {
+  identifier == previous.identifier && version == previous.version && build == previous.build &&
+   sha256 == previous.sha256 && size == previous.size
+ }
+
  func validate() throws {
   guard let port = source.port, (1024...65535).contains(port),
         token.range(of: #"^[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
@@ -82,6 +89,7 @@ struct InstallerReceipt: Codable {
  let build: String
  let sha256: String
  let cleanup: URL
+ var busy: Bool? = nil
 }
 
 enum HandoffError: LocalizedError {

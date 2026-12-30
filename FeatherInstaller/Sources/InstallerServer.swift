@@ -14,7 +14,7 @@ final class InstallerServer {
  private var secure = true
  private(set) var manifest: URL?
  var cleanup: URL { URL(string: "http://127.0.0.1:\(receiptPort)/complete/\(request.token)")! }
- private let receiptPort = Int.random(in: 50001...60000)
+ private var receiptPort: Int { request.receiptPort }
  private var receiptServer: Application?
 
  init(ipa: URL, request: InstallerHandoff, completed: @escaping () -> Void, delivered: @escaping () -> Void) {

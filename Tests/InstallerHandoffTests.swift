@@ -12,6 +12,10 @@ import Foundation
   try valid.validate()
   let decoded = try InstallerHandoff.parse(valid.link())
   precondition(decoded == valid)
+  precondition(decoded.receiptPort == valid.receiptPort)
+  precondition((50001...60000).contains(valid.receiptPort))
+  precondition(valid.canResumeTransfer(from: decoded))
+  precondition(!valid.canResumeTransfer(from: request(sha: String(repeating: "c", count: 64))))
   precondition(valid.acknowledgement.path == "/ack/\(token)")
   for url in ["http://evil.example:23456/transfer/\(token)/Update.ipa", "file:///Update.ipa", "http://127.0.0.1:80/transfer/\(token)/Update.ipa", "http://user:pass@127.0.0.1:23456/transfer/\(token)/Update.ipa", "http://127.0.0.1:23456/wrong", "http://127.0.0.1:23456/transfer/\(token)/Update.ipa?x=1"] { fails { try request(source: url).validate() } }
   fails { try request(size: 0).validate() }

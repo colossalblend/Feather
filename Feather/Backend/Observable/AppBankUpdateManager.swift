@@ -50,8 +50,12 @@ final class AppBankUpdateManager: ObservableObject {
  private var handoffID: UUID?
  @Published private(set) var errorMessage: String?
  @Published private(set) var hasPreparedUpdate = false
+ @Published private(set) var awaitingConfirmation = false
  @Published private(set) var preparedUpdateURL: URL?
  var usesExternalInstaller: Bool { UserDefaults.standard.integer(forKey: "Feather.installationMethod") != 1 }
+ var route: AppBankInstallRoute {
+  .choose(paired: !usesExternalInstaller, installed: installerAvailable, bootstrap: available?.release.installer != nil)
+ }
  private var shownBuild: String?
  private var transfer: InstallerTransferServer?
  private var bootstrap: ServerInstaller?
@@ -89,7 +93,7 @@ final class AppBankUpdateManager: ObservableObject {
    lastChecked = Date()
    UserDefaults.standard.set(lastChecked, forKey: "AppBank.lastReleaseCheck")
    if available?.release != release {
-    preparedUpdateURL = nil; hasPreparedUpdate = false; errorMessage = nil; stage = nil
+    preparedUpdateURL = nil; hasPreparedUpdate = false; errorMessage = nil; stage = nil; awaitingConfirmation = false
    }
    guard release.build != Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
          release.isNewer(than: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") else {
@@ -108,6 +112,8 @@ final class AppBankUpdateManager: ObservableObject {
 
  func install() {
   guard let update = available, !isChecking, !isWorking, !isInstalling else { return }
+  let method = route
+  awaitingConfirmation = false
   isWorking = true
   #if !targetEnvironment(macCatalyst)
   BackgroundAudioManager.shared.start()
@@ -156,7 +162,7 @@ final class AppBankUpdateManager: ObservableObject {
     let needsSigning = !validCache
     let downloading = Task { if needsSigning { try await downloadSource(update.release, to: source, showProgress: true) } }
     defer { downloading.cancel() }
-    if usesExternalInstaller, !installerAvailable {
+    if method == .bootstrap {
      try await prepareInstaller(update.release.installer, p12: p12, profile: profile, password: password)
     }
     if needsSigning {
@@ -182,7 +188,8 @@ final class AppBankUpdateManager: ObservableObject {
     hasPreparedUpdate = true
     stage = "Подготовка установки…"
     _ = try AppBankBackup.create()
-    if UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 1 {
+    switch method {
+    case .paired:
      let viewModel = InstallerStatusViewModel(isIdevice: true)
      let proxy = InstallationProxy(viewModel: viewModel)
      try await proxy.install(at: ipa, suspend: true)
@@ -190,7 +197,13 @@ final class AppBankUpdateManager: ObservableObject {
      #if !targetEnvironment(macCatalyst)
      BackgroundAudioManager.shared.stop()
      #endif
-    } else {
+    case .export:
+     preparedUpdateURL = ipa
+     stage = "IPA подписан. Передай файл в другой установщик и установи поверх текущего Feather."
+     #if !targetEnvironment(macCatalyst)
+     BackgroundAudioManager.shared.stop()
+     #endif
+    case .handoff, .bootstrap:
      preparedUpdateURL = ipa
      try await waitForInstaller()
      guard Storage.shared.selectedCertificate()?.uuid == uuid else { throw AppBankUpdateError.message("Сертификат изменился. Повтори обновление.") }
@@ -284,8 +297,13 @@ final class AppBankUpdateManager: ObservableObject {
    Task { @MainActor in
     guard let self, self.handoffID == id else { return }
     self.handoffID = nil
-    UserDefaults.standard.set(try? JSONEncoder().encode(receipt), forKey: "AppBank.installerReceipt")
-    self.stage = "Файл сохранён в Installer. Подтверди установку Feather."
+    if receipt.busy == true {
+     self.stage = "Installer занят. Проверь предыдущую установку и заверши ожидание в Installer."
+    } else {
+     UserDefaults.standard.set(try? JSONEncoder().encode(receipt), forKey: "AppBank.installerReceipt")
+     self.stage = "Файл сохранён в Installer. Подтверди установку Feather."
+    }
+    self.awaitingConfirmation = true
     self.handoffTimeout?.cancel()
     try? await Task.sleep(nanoseconds: 500_000_000)
     guard self.handoffID == nil else { return }

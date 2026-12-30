@@ -20,6 +20,7 @@ struct InstallPreviewView: View {
 	@State private var progressUnavailable = false
 	@State private var requestTask: Task<Void, Never>?
 	@State private var progressTask: Task<Void, Never>?
+	@State private var stalledTask: Task<Void, Never>?
 
 	let app: AppInfoPresentable
 	let isSharing: Bool
@@ -38,7 +39,7 @@ struct InstallPreviewView: View {
 		guard !checking, installer.packageUrl != nil, !_isWebviewPresenting else { return false }
 		switch viewModel.status {
 		case .broken, .completed(.failure): return true
-		case .ready, .sendingManifest: return showRetry
+		case .ready, .sendingManifest, .sendingPayload: return showRetry
 		default: return false
 		}
 	}
@@ -56,7 +57,9 @@ struct InstallPreviewView: View {
 					.confirmationDialog(installationText("Send another request only if iOS didn’t start the installation.", "Повторите запрос, только если iOS не начала установку."), isPresented: $confirmRetry, titleVisibility: .visible) {
 						Button(installationText("Send Again", "Повторить запрос")) {
 							guard canRetry else { return }
-							_requestInstallation(useFallback: showRetry)
+							if case .sendingPayload = viewModel.status {
+								_requestInstallation(useFallback: false)
+							} else { _requestInstallation(useFallback: showRetry) }
 						}
 					}
 				} else if case .completed(.success) = viewModel.status, let id = app.identifier {
@@ -78,6 +81,13 @@ struct InstallPreviewView: View {
 			switch status {
 			case .sendingPayload, .installing:
 				_stopRequest()
+				if case .sendingPayload = status, !viewModel.isIDevice {
+					stalledTask = Task { @MainActor in
+						try? await Task.sleep(nanoseconds: 60_000_000_000)
+						guard !Task.isCancelled, case .sendingPayload = viewModel.status else { return }
+						showRetry = true
+					}
+				}
 				if case .installing = status, !viewModel.isIDevice, progressTask == nil {
 					guard let id = app.identifier, !id.isEmpty else {
 						progressUnavailable = true
@@ -99,6 +109,8 @@ struct InstallPreviewView: View {
 	}
 
 	private func _stopRequest() {
+		stalledTask?.cancel()
+		stalledTask = nil
 		requestTask?.cancel()
 		requestTask = nil
 		checking = false

@@ -13,6 +13,7 @@ import SwiftUI
 struct AppBankUpdateView: View {
 	@Environment(\.dismiss) private var dismiss
 	@StateObject private var manager = AppBankUpdateManager.shared
+	@State private var confirmResend = false
 	@State private var _contentHeight: CGFloat = 430
 	@State private var _footerHeight: CGFloat = 150
 
@@ -113,9 +114,18 @@ struct AppBankUpdateView: View {
 		}
 	}
 
+	private var _instructions: String {
+		switch manager.route {
+		case .paired: return "Оставь сопряжение активным до передачи обновления в iOS."
+		case .export: return "Для этого выпуска нужен другой установщик. Feather подготовит подписанный IPA для передачи через меню «Поделиться»."
+		case .bootstrap: return "Подтверди установку Installer. Затем вернись в Feather, чтобы передать обновление и подтвердить установку в iOS."
+		case .handoff: return "Feather передаст подписанный файл в Installer. Подтверди установку в системном окне iOS."
+		}
+	}
+
 	private var _status: some View {
 		VStack(alignment: .leading, spacing: 12) {
-			Label(manager.usesExternalInstaller ? "Feather Installer" : "Установка через сопряжение",
+			Label(manager.route == .export ? "Экспорт IPA" : (manager.usesExternalInstaller ? "Feather Installer" : "Установка через сопряжение"),
 			      systemImage: manager.usesExternalInstaller ? "square.and.arrow.down" : "link")
 				.font(.headline)
 			if let bytes = manager.downloaded {
@@ -129,9 +139,7 @@ struct AppBankUpdateView: View {
 					Text(stage).font(.subheadline).fixedSize(horizontal: false, vertical: true)
 				}
 			} else if manager.errorMessage == nil {
-				Text(manager.usesExternalInstaller
-					? "Сначала подтверди установку Installer, если его ещё нет. Вернись в Feather, чтобы передать обновление и подтвердить установку в iOS."
-					: "Оставь сопряжение активным до передачи обновления в iOS.")
+				Text(_instructions)
 					.font(.subheadline).fixedSize(horizontal: false, vertical: true)
 			}
 			if let error = manager.errorMessage {
@@ -141,7 +149,7 @@ struct AppBankUpdateView: View {
 			Divider()
 			Text("Подпись выполняется на устройстве. Перед установкой Feather сохранит копию настроек и списка источников. Не удаляй приложение.")
 				.font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-			if let ipa = manager.preparedUpdateURL, manager.errorMessage != nil {
+			if let ipa = manager.preparedUpdateURL, manager.errorMessage != nil || manager.route == .export {
 				ShareLink(item: ipa) {
 					NBSheetButton(title: "Передать IPA в установщик", systemImage: "square.and.arrow.up", style: .prominent)
 				}
@@ -157,8 +165,11 @@ struct AppBankUpdateView: View {
 
 	private var _buttons: some View {
 		VStack(spacing: 10) {
+			if manager.awaitingConfirmation, let url = URL(string: "\(InstallerHandoff.scheme)://resume") {
+				Link("Открыть Installer", destination: url)
+			}
 			Button {
-				manager.install()
+				if manager.awaitingConfirmation { confirmResend = true } else { manager.install() }
 			} label: {
 				NBSheetButton(
 						title: manager.isWorking ? "Подготовка…" : (manager.isInstalling ? "Установка…" : (manager.hasPreparedUpdate ? "Повторить установку" : "Обновить Feather")),
@@ -168,6 +179,9 @@ struct AppBankUpdateView: View {
 			}
 
 			.disabled(manager.isChecking || manager.isWorking || manager.isInstalling)
+			.confirmationDialog("Заверши ожидание в Installer и проверь, что iOS не устанавливает Feather.", isPresented: $confirmResend, titleVisibility: .visible) {
+				Button("Передать ещё раз") { manager.install() }
+			}
 			Button {
 				dismiss()
 			} label: {

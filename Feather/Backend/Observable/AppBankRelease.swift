@@ -1,5 +1,14 @@
 import Foundation
 
+enum AppBankInstallRoute {
+ case paired, handoff, bootstrap, export
+ static func choose(paired: Bool, installed: Bool, bootstrap: Bool) -> Self {
+  if paired { return .paired }
+  if installed { return .handoff }
+  return bootstrap ? .bootstrap : .export
+ }
+}
+
 enum AppBankUpdatePreferences {
  static let automaticKey = "Feather.automaticUpdateChecks"
  static func shouldCheck(manual: Bool, defaults: UserDefaults = .standard) -> Bool {

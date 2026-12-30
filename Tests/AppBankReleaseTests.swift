@@ -24,6 +24,10 @@ struct ReleaseTests {
   precondition(!release().isNewer(than: ""))
   precondition(!release().isNewer(than: "2..0"))
   precondition(!release().isNewer(than: "2.9.1.0"))
+  precondition(AppBankInstallRoute.choose(paired: true, installed: false, bootstrap: false) == .paired)
+  precondition(AppBankInstallRoute.choose(paired: false, installed: false, bootstrap: false) == .export)
+  precondition(AppBankInstallRoute.choose(paired: false, installed: true, bootstrap: false) == .handoff)
+  precondition(AppBankInstallRoute.choose(paired: false, installed: false, bootstrap: true) == .bootstrap)
   fails { try release(url: "http://cert.appbank.pw/Feather.ipa").validate() }
   fails { try release(url: "https://evil.example/Feather.ipa").validate() }
   fails { try release(url: "https://cert.appbank.pw.evil.example/Feather.ipa").validate() }

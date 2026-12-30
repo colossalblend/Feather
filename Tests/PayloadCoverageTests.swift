@@ -16,6 +16,16 @@ import Foundation
   let overlap = PayloadCoverage()
   assert(!overlap.record(rangeHeader: "bytes=0-5999", size: 10000))
   assert(overlap.record(rangeHeader: "bytes=3000-9999", size: 10000))
-  print("13 payload range checks passed")
+  let full = PayloadCoverage()
+  assert(full.record(rangeHeader: nil, size: 100))
+  assert(!full.record(rangeHeader: "bytes=0-1", size: 100))
+  assert(full.isComplete)
+  assert(!full.record(rangeHeader: nil, size: 100))
+  let resized = PayloadCoverage()
+  assert(!resized.record(rangeHeader: "bytes=0-49", size: 100))
+  assert(!resized.record(rangeHeader: "bytes=50-", size: 101))
+  assert(!PayloadCoverage().record(rangeHeader: "bytes=+0-", size: 100))
+  assert(PayloadCoverage().record(rangeHeader: "Bytes=0-", size: 100))
+  print("Payload range checks passed")
  }
 }

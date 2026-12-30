@@ -8,6 +8,7 @@ struct InstallationLinksTests {
         let manifest = InstallationLinks.manifestURL(identifier: "test.app", name: name, version: "1.2", payload: payload)
         let items = URLComponents(url: manifest, resolvingAgainstBaseURL: false)!.queryItems!
         assert(items.first { $0.name == "name" }?.value == name)
+        assert(!manifest.absoluteString.contains("+"))
         assert(items.first { $0.name == "fetchurl" }?.value == payload.absoluteString)
         let nested = URLComponents(url: InstallationLinks.installURL(manifest: manifest), resolvingAgainstBaseURL: false)!.queryItems!
         assert(nested.count == 2)
@@ -24,6 +25,14 @@ struct InstallationLinksTests {
         assert(!InstallationLinks.validatesManifest(data, identifier: "other.app", payload: payload))
         assert(!InstallationLinks.validatesManifest(data, identifier: "test.app", payload: URL(string: "http://127.0.0.1/wrong.ipa")!))
         assert(!InstallationLinks.validatesManifest(Data("<html>Error</html>".utf8), identifier: "test.app", payload: payload))
-        print("Installation regression checks passed (14 assertions)")
+        let package = ["kind": "software-package", "url": payload.absoluteString]
+        let other = ["kind": "software-package", "url": "http://127.0.0.1/other.ipa"]
+        let ambiguous: [String: Any] = ["metadata": ["bundle-identifier": "test.app"], "assets": [other, package]]
+        let valid: [String: Any] = ["metadata": ["bundle-identifier": "test.app"], "assets": [package]]
+        for entries in [[ambiguous], [valid, valid]] {
+            let bytes = try PropertyListSerialization.data(fromPropertyList: ["items": entries], format: .xml, options: 0)
+            assert(!InstallationLinks.validatesManifest(bytes, identifier: "test.app", payload: payload))
+        }
+        print("Installation regression checks passed")
     }
 }

@@ -11,6 +11,8 @@ enum InstallationLinks {
             URLQueryItem(name: "version", value: version),
             URLQueryItem(name: "fetchurl", value: payload.absoluteString),
         ]
+        // Form-style query parsers decode a literal plus as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return components.url!
     }
 
@@ -33,10 +35,11 @@ enum InstallationLinks {
 
     static func validatesManifest(_ data: Data, identifier: String, payload: URL) -> Bool {
         guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let item = (plist["items"] as? [[String: Any]])?.first,
+              let items = plist["items"] as? [[String: Any]], items.count == 1, let item = items.first,
               let metadata = item["metadata"] as? [String: Any],
               metadata["bundle-identifier"] as? String == identifier,
               let assets = item["assets"] as? [[String: Any]] else { return false }
-        return assets.contains { $0["kind"] as? String == "software-package" && $0["url"] as? String == payload.absoluteString }
+        let packages = assets.filter { $0["kind"] as? String == "software-package" }
+        return packages.count == 1 && packages[0]["url"] as? String == payload.absoluteString
     }
 }

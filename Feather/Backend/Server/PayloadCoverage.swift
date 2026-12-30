@@ -5,28 +5,36 @@ final class PayloadCoverage: @unchecked Sendable {
 	private let lock = NSLock()
 	private var ranges: [ClosedRange<Int64>] = []
 	private var complete = false
+	private var payloadSize: Int64?
 	var isComplete: Bool {
 		lock.lock(); defer { lock.unlock() }
 		return complete
 	}
 
+	/// Returns true only on the first transition to complete.
 	func record(rangeHeader: String?, size: Int64) -> Bool {
 		lock.lock(); defer { lock.unlock() }
 		guard size > 0 else { return false }
+		if payloadSize != size {
+			payloadSize = size
+			ranges.removeAll()
+			complete = false
+		}
+		guard !complete else { return false }
 		guard let header = rangeHeader else { complete = true; return true }
-		guard header.hasPrefix("bytes="), !header.contains(",") else { return complete }
+		guard header.prefix(6).lowercased() == "bytes=", !header.contains(","), !header.contains("+") else { return false }
 		let parts = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
-		guard parts.count == 2 else { return complete }
+		guard parts.count == 2 else { return false }
 		let lower: Int64, upper: Int64
 		if parts[0].isEmpty {
-			guard let suffix = Int64(parts[1]), suffix > 0 else { return complete }
+			guard let suffix = Int64(parts[1]), suffix > 0 else { return false }
 			lower = max(0, size - suffix); upper = size - 1
 		} else {
-			guard let start = Int64(parts[0]), start >= 0, start < size else { return complete }
+			guard let start = Int64(parts[0]), start >= 0, start < size else { return false }
 			lower = start
 			if parts[1].isEmpty { upper = size - 1 }
 			else {
-				guard let end = Int64(parts[1]), end >= start else { return complete }
+				guard let end = Int64(parts[1]), end >= start else { return false }
 				upper = min(size - 1, end)
 			}
 		}

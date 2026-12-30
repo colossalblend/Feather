@@ -329,18 +329,11 @@ final class AppBankUpdateManager: ObservableObject {
  }
 
  nonisolated private static func fileHash(_ url: URL, size: Int64? = nil) throws -> String {
-  let file = try FileHandle(forReadingFrom: url)
-  defer { try? file.close() }
-  var sha = SHA256()
-  var count: Int64 = 0
-  while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
-   count += Int64(chunk.count)
-   sha.update(data: chunk)
-  }
-  guard count > 0, size == nil || count == size else {
+  let actual = try InstallerHandoff.fingerprint(url)
+  guard actual.size > 0, size == nil || actual.size == size else {
    throw AppBankUpdateError.message("Размер файла не совпадает. Повтори загрузку обновления.")
   }
-  return sha.finalize().map { String(format: "%02x", $0) }.joined()
+  return actual.sha256
  }
  nonisolated private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
  nonisolated private static func prepareIPA(release: AppBankRelease, source: URL, destination: URL, directory: URL, p12: URL, profile: URL, password: String, identifier: String, sourceIdentifier: String = "thewonderofyou.Feather") throws {

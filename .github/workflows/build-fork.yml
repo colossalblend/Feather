@@ -3,6 +3,9 @@
 # make iphoneos — только iOS: Mac Catalyst нам не нужен, а это половина времени.
 name: Build fork
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -21,7 +24,10 @@ jobs:
           submodules: 'true'
 
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.3.0.app
+        run: |
+          if [ -d /Applications/Xcode_26.3.0.app ]; then sudo xcode-select -s /Applications/Xcode_26.3.0.app; fi
+          xcodebuild -version
+          python3 Tests/test_release_pair.py
 
       - name: Test installation links
         run: |
@@ -80,4 +86,16 @@ jobs:
         with:
           name: FeatherInstaller-ipa
           path: packages/FeatherInstaller.ipa
+          if-no-files-found: error
+
+      - name: Validate OTA pair and create release manifest
+        if: ${{ !inputs.installer_only }}
+        run: python3 Tests/release_pair.py packages "$(git rev-parse --short HEAD)"
+
+      - name: Upload OTA manifest
+        if: ${{ !inputs.installer_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feather-OTA
+          path: packages/feather_release.json
           if-no-files-found: error
